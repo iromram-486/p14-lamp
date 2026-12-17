@@ -1,0 +1,84 @@
+# Apartado 3: escenario LAMP con phpMyAdmin (Sauron).
+# Se despliega como stack "lamp" desde Portainer > Stacks > Add stack > Web editor.
+#   Linux (Sauron) + Apache/PHP 8.3 + MariaDB 11.4 + phpMyAdmin 5.2
+#
+# Variables en Portainer > Environment variables:
+#   DB_ROOT_PASSWORD, DB_PASSWORD   (DB_NAME y DB_USER tienen valor por defecto)
+#
+# Con el Web editor, docker compose se ejecuta DENTRO del contenedor de Portainer:
+# una ruta relativa (./www) no apuntaría a Sauron. Por eso los bind mounts usan
+# rutas ABSOLUTAS del host, donde se copió la carpeta 03-lamp en el apartado 1.1.
+services:
+  db:
+    image: mariadb:11.4
+    container_name: lamp-db
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Define DB_ROOT_PASSWORD}
+      MARIADB_DATABASE: ${DB_NAME:-inventario}
+      MARIADB_USER: ${DB_USER:-inventario}
+      MARIADB_PASSWORD: ${DB_PASSWORD:?Define DB_PASSWORD}
+      TZ: Europe/Madrid
+    volumes:
+      - inventario_db:/var/lib/mysql
+      # Solo se ejecuta la primera vez, con el volumen vacío
+      - /root/stacks/P14-Portainer/03-lamp/sql:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  web:
+    image: php:8.3-apache
+    container_name: lamp-web
+    hostname: lamp-web
+    restart: unless-stopped
+    # La imagen oficial no trae el driver de MariaDB/MySQL: se compila al
+    # arrancar, solo si falta (la primera vez tarda alrededor de un minuto)
+    command: >
+      bash -c "php -m | grep -qix pdo_mysql || docker-php-ext-install pdo_mysql;
+      exec apache2-foreground"
+    environment:
+      DB_HOST: db
+      DB_NAME: ${DB_NAME:-inventario}
+      DB_USER: ${DB_USER:-inventario}
+      DB_PASSWORD: ${DB_PASSWORD}
+      TZ: Europe/Madrid
+    volumes:
+      # Código de la aplicación, en solo lectura
+      - /root/stacks/P14-Portainer/03-lamp/www:/var/www/html:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+      - proxy_net
+
+  phpmyadmin:
+    image: phpmyadmin:5.2
+    container_name: lamp-pma
+    restart: unless-stopped
+    environment:
+      PMA_HOST: db
+      PMA_ABSOLUTE_URI: https://pma.dockerizando.com/
+      UPLOAD_LIMIT: 64M
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - backend
+      - proxy_net
+
+volumes:
+  inventario_db:
+
+networks:
+  # Red interna del stack: sin salida a Internet; la base de datos solo está aquí
+  backend:
+    internal: true
+  # Red de Nginx Proxy Manager (ya existe en Sauron)
+  proxy_net:
+    external: true
